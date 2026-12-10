@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import os from 'node:os';
 import path from 'node:path';
 
 export interface AppConfig {
@@ -37,7 +38,10 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     geminiApiKey: (process.env.GEMINI_API_KEY ?? '').trim(),
     geminiModel: (process.env.GEMINI_MODEL ?? 'gemini-2.5-flash').trim() || 'gemini-2.5-flash',
     gcsBucketName: (process.env.GCS_BUCKET_NAME ?? '').trim(),
-    dataDir: path.resolve(process.env.DATA_DIR ?? path.join(process.cwd(), 'data')),
+    dataDir: path.resolve(
+      process.env.DATA_DIR ??
+        (process.env.VERCEL ? path.join(os.tmpdir(), 'lfd-data') : path.join(process.cwd(), 'data'))
+    ),
     maxUploadBytes: 4 * 1024 * 1024,
     seedSampleData: process.env.SEED_SAMPLE_DATA !== 'false',
     sessionSecret: sessionSecretConfigured
