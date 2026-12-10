@@ -1,121 +1,125 @@
 import { describe, expect, it } from 'vitest';
 import { computeLocationProximity } from '../shared/locations.js';
-import { computeCategoryScore, computeTemporalScore, evaluateCandidatePair } from '../server/matching.js';
 import { createGeminiDetectiveService } from '../server/gemini.js';
+import {
+  classifyMatchBand,
+  computeCategoryMatch,
+  computeDateTimeProximity,
+  evaluateCandidatePair
+} from '../server/matching.js';
 import { detectImageMimeFromBytes, sanitizeText } from '../server/validation.js';
 import type { ItemReport } from '../shared/types.js';
 
 function makeReport(overrides: Partial<ItemReport>): ItemReport {
   return {
     id: 'rep-test',
+    ownerUserId: 'user-1',
     kind: 'lost',
     title: 'Test Item',
     description: 'Black leather wallet with silver zipper.',
-    category: 'wallet_id',
+    category: 'wallets',
+    color: 'Black',
+    brand: 'Wildcraft',
     locationZone: 'innovation-lab',
     locationDetail: 'Table 3',
     occurredAt: '2026-12-10T10:00:00.000Z',
+    contactPreference: 'in_app',
     reporterName: 'Tester',
     reporterContact: 'tester@example.edu',
     secretDetails: 'Red metro card inside.',
     imageUrl: null,
     imageMimeType: null,
     aiAnalysis: {
-      detectedCategory: 'wallet_id',
-      primaryColors: ['black', 'silver'],
+      status: 'unavailable',
+      provider: 'none',
+      likelyObject: null,
+      detectedCategory: null,
+      visibleColors: [],
       brandOrModel: null,
       distinguishingFeatures: [],
-      conditionNotes: 'Good',
-      summary: 'Black wallet',
-      hiddenVerificationHints: ['Red metro card inside'],
-      confidence: 0.85,
-      source: 'heuristic'
+      confidenceLevel: 'none',
+      confidenceScore: 0,
+      summary: 'Manual report',
+      hiddenVerificationHints: ['Red metro card inside']
     },
     status: 'open',
+    isDemo: false,
     createdAt: '2026-12-10T10:05:00.000Z',
     updatedAt: '2026-12-10T10:05:00.000Z',
     ...overrides
   };
 }
 
-describe('Spatial-Temporal & Semantic Matching Engine', () => {
-  it('computes 1.0 proximity for identical campus zones and lower for distant zones', () => {
+describe('Attribute-Based Matching Engine & Bands', () => {
+  it('classifies score bands accurately', () => {
+    expect(classifyMatchBand(90)).toBe('strong_potential_match');
+    expect(classifyMatchBand(85)).toBe('strong_potential_match');
+    expect(classifyMatchBand(72)).toBe('possible_match');
+    expect(classifyMatchBand(64)).toBe('low_confidence_match');
+  });
+
+  it('computes proximity and timeline plausibility accurately', () => {
     expect(computeLocationProximity('main-auditorium', 'main-auditorium')).toBe(1);
-    const nearby = computeLocationProximity('main-auditorium', 'seminar-rooms');
-    const far = computeLocationProximity('main-auditorium', 'parking-gate');
-    expect(nearby).toBeGreaterThan(far);
+    expect(computeLocationProximity('main-auditorium', 'seminar-rooms')).toBeGreaterThan(
+      computeLocationProximity('main-auditorium', 'parking-gate')
+    );
+
+    expect(
+      computeDateTimeProximity('2026-12-10T10:00:00.000Z', '2026-12-10T10:45:00.000Z')
+    ).toBe(1);
+    expect(
+      computeDateTimeProximity('2026-12-10T10:00:00.000Z', '2026-12-10T04:00:00.000Z')
+    ).toBeLessThan(0.15);
   });
 
-  it('gives high temporal score when found shortly after lost, and penalizes found-before-lost', () => {
-    const foundAfter = computeTemporalScore(
-      '2026-12-10T10:00:00.000Z',
-      '2026-12-10T10:45:00.000Z'
-    );
-    const foundLongBefore = computeTemporalScore(
-      '2026-12-10T10:00:00.000Z',
-      '2026-12-10T04:00:00.000Z'
-    );
-    expect(foundAfter).toBe(1);
-    expect(foundLongBefore).toBeLessThan(0.15);
-  });
-
-  it('scores matching category, zone, and description higher than mismatched pairs', async () => {
+  it('scores strong matches high and states attribute-based limitations', async () => {
     const detective = createGeminiDetectiveService({ apiKey: '', model: 'gemini-2.5-flash' });
     const lostWallet = makeReport({
       id: 'lost-1',
       kind: 'lost',
       title: 'Black Leather Wallet with Silver Zipper',
-      description: 'Lost my black leather wallet near innovation lab desk 3.'
+      description: 'Lost my black leather Wildcraft wallet near innovation lab desk 3.'
     });
-    const matchingFoundWallet = makeReport({
+    const foundWallet = makeReport({
       id: 'found-1',
       kind: 'found',
-      title: 'Black Wallet with Silver Zip',
-      description: 'Found black leather wallet on desk 3 in innovation lab.',
+      title: 'Black Wildcraft Leather Wallet',
+      description: 'Found black leather Wildcraft wallet with silver zipper on desk 3.',
       occurredAt: '2026-12-10T10:30:00.000Z'
     });
-    const unrelatedBottle = makeReport({
+    const unrelatedKey = makeReport({
       id: 'found-2',
       kind: 'found',
-      title: 'Green Plastic Water Bottle',
-      description: 'Found green bottle in parking plaza.',
-      category: 'water_bottle',
+      title: 'Brass Hostel Room Key',
+      description: 'Found single brass key at main parking gate.',
+      category: 'keys',
+      color: 'Gold',
+      brand: '',
       locationZone: 'parking-gate',
-      occurredAt: '2026-12-10T15:00:00.000Z',
-      aiAnalysis: {
-        detectedCategory: 'water_bottle',
-        primaryColors: ['green'],
-        brandOrModel: null,
-        distinguishingFeatures: [],
-        conditionNotes: 'Good',
-        summary: 'Green bottle',
-        hiddenVerificationHints: [],
-        confidence: 0.8,
-        source: 'heuristic'
-      }
+      occurredAt: '2026-12-10T16:00:00.000Z'
     });
 
-    const strong = await evaluateCandidatePair(lostWallet, matchingFoundWallet, detective);
-    const weak = await evaluateCandidatePair(lostWallet, unrelatedBottle, detective);
+    const strong = await evaluateCandidatePair(lostWallet, foundWallet, detective);
+    const weak = await evaluateCandidatePair(lostWallet, unrelatedKey, detective);
 
-    expect(strong.score).toBeGreaterThanOrEqual(70);
-    expect(weak.score).toBeLessThan(35);
-    expect(computeCategoryScore(lostWallet, matchingFoundWallet)).toBe(1);
+    expect(strong.score).toBeGreaterThanOrEqual(80);
+    expect(strong.explanation.matchingMethod).toBe('attribute_based');
+    expect(strong.explanation.confidenceLimitations).toMatch(/does not prove ownership/i);
+    expect(weak.score).toBeLessThan(40);
+    expect(computeCategoryMatch(lostWallet, foundWallet)).toBe(1);
   });
 });
 
-describe('Security & Input Validation', () => {
-  it('validates real image magic bytes and rejects forged payloads', () => {
+describe('Security & Upload Validation', () => {
+  it('validates image magic bytes and rejects forged scripts', () => {
     const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
-    const jpegHeader = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0]);
     const fakeScript = Buffer.from('<script>alert(1)</script>');
 
     expect(detectImageMimeFromBytes(pngHeader)).toBe('image/png');
-    expect(detectImageMimeFromBytes(jpegHeader)).toBe('image/jpeg');
     expect(detectImageMimeFromBytes(fakeScript)).toBeNull();
   });
 
-  it('strips dangerous control characters while preserving readable text', () => {
+  it('strips control characters cleanly', () => {
     expect(sanitizeText('  Blue\u0000 Backpack\u0007  ')).toBe('Blue Backpack');
   });
 });

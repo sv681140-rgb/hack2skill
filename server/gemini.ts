@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { GoogleGenAI, Type } from '@google/genai';
 import { ITEM_CATEGORIES } from '../shared/locations.js';
 import type {
@@ -10,21 +11,24 @@ import type {
 
 export interface GeminiDetectiveService {
   readonly isLiveEnabled: boolean;
-  analyzeItem(input: {
+  analyzeItemImage(input: {
     kind: 'lost' | 'found';
     title: string;
     description: string;
     category: ItemCategory;
+    color: string;
+    brand: string;
     secretDetails: string;
     imageBuffer?: Buffer;
     imageMimeType?: string;
   }): Promise<AIImageAnalysis>;
-  scoreSemanticMatch(lostItem: ItemReport, foundItem: ItemReport): Promise<{
-    score: number;
-    reasoning: string;
-    source: 'gemini' | 'heuristic';
-  }>;
+  explainAttributeMatch(
+    lostItem: ItemReport,
+    foundItem: ItemReport,
+    preliminaryScore: number
+  ): Promise<{ summary: string; differences: string[] } | null>;
   generateVerificationQuestions(
+    matchId: string,
     lostItem: ItemReport,
     foundItem: ItemReport
   ): Promise<VerificationQuestion[]>;
@@ -39,60 +43,6 @@ export interface GeminiDetectiveService {
 
 const VALID_CATEGORIES = new Set<string>(ITEM_CATEGORIES.map((c) => c.value));
 
-const COLOR_KEYWORDS = [
-  'black',
-  'white',
-  'silver',
-  'gray',
-  'grey',
-  'blue',
-  'navy',
-  'red',
-  'green',
-  'yellow',
-  'gold',
-  'brown',
-  'pink',
-  'purple',
-  'orange',
-  'matte',
-  'transparent',
-  'clear'
-];
-
-const BRAND_KEYWORDS = [
-  'apple',
-  'airpods',
-  'iphone',
-  'macbook',
-  'samsung',
-  'sony',
-  'jbl',
-  'boat',
-  'dell',
-  'hp',
-  'lenovo',
-  'asus',
-  'logitech',
-  'nike',
-  'adidas',
-  'puma',
-  'wildcraft',
-  'skybags',
-  'american tourister',
-  'milton',
-  'cello',
-  'hydro flask',
-  'casio',
-  'titan',
-  'fastrack',
-  'oneplus',
-  'xiaomi',
-  'realme',
-  'google',
-  'pixel'
-];
-
 export function extractTokens(text: string): string[] {
   return text
     .toLowerCase()
@@ -101,147 +51,51 @@ export function extractTokens(text: string): string[] {
     .filter((token) => token.length >= 2);
 }
 
-function heuristicAnalyzeItem(input: {
-  title: string;
-  description: string;
-  category: ItemCategory;
-  secretDetails: string;
-  hasImage: boolean;
-}): AIImageAnalysis {
-  const combined = `${input.title} ${input.description}`.toLowerCase();
-  const primaryColors = COLOR_KEYWORDS.filter((color) => combined.includes(color)).slice(0, 4);
-  const matchedBrands = BRAND_KEYWORDS.filter((brand) => combined.includes(brand));
-
-  const featurePatterns = [
-    /sticker[s]?/i,
-    /scratch(es|ed)?/i,
-    /keychain/i,
-    /engraving|engraved/i,
-    /case|pouch|cover/i,
-    /zipper/i,
-    /crack(ed)?/i,
-    /tag|lanyard|strap/i,
-    /initial[s]?|name/i,
-    /dent(ed)?/i
-  ];
-  const distinguishingFeatures = featurePatterns
-    .filter((pattern) => pattern.test(combined))
-    .map((pattern) => {
-      const match = combined.match(pattern);
-      return match ? `Mentioned detail: ${match[0]}` : '';
-    })
-    .filter(Boolean);
-
-  if (input.hasImage && distinguishingFeatures.length === 0) {
-    distinguishingFeatures.push('Photo evidence attached for visual verification');
-  }
-
-  const hiddenVerificationHints: string[] = [];
-  if (input.secretDetails.trim()) {
-    hiddenVerificationHints.push(input.secretDetails.trim());
-  }
-  if (matchedBrands.length > 0) {
-    hiddenVerificationHints.push(`Brand/model clue: ${matchedBrands.join(', ')}`);
-  }
-
+function buildUnavailableAnalysis(reason: string, secretDetails: string): AIImageAnalysis {
   return {
-    detectedCategory: input.category,
-    primaryColors: primaryColors.length > 0 ? primaryColors : ['unspecified'],
-    brandOrModel: matchedBrands[0] ? matchedBrands[0].toUpperCase() : null,
-    distinguishingFeatures,
-    conditionNotes: combined.includes('scratch') || combined.includes('crack')
-      ? 'Shows minor wear or surface marks'
-      : 'Standard reported condition',
-    summary: `${input.title} (${primaryColors.join(', ') || 'neutral tones'})`,
-    hiddenVerificationHints,
-    confidence: input.hasImage ? 0.78 : 0.7,
-    source: 'heuristic'
+    status: 'unavailable',
+    provider: 'none',
+    likelyObject: null,
+    detectedCategory: null,
+    visibleColors: [],
+    brandOrModel: null,
+    distinguishingFeatures: [],
+    confidenceLevel: 'none',
+    confidenceScore: 0,
+    summary: reason,
+    hiddenVerificationHints: secretDetails.trim() ? [secretDetails.trim()] : []
   };
 }
 
-export function computeHeuristicSemanticScore(lostItem: ItemReport, foundItem: ItemReport): {
-  score: number;
-  reasoning: string;
-} {
-  const lostTokens = new Set(
-    extractTokens(
-      `${lostItem.title} ${lostItem.description} ${lostItem.aiAnalysis.primaryColors.join(' ')} ${
-        lostItem.aiAnalysis.brandOrModel ?? ''
-      }`
-    )
-  );
-  const foundTokens = new Set(
-    extractTokens(
-      `${foundItem.title} ${foundItem.description} ${foundItem.aiAnalysis.primaryColors.join(' ')} ${
-        foundItem.aiAnalysis.brandOrModel ?? ''
-      }`
-    )
-  );
-
-  let overlapCount = 0;
-  const sharedTerms: string[] = [];
-  for (const token of lostTokens) {
-    if (foundTokens.has(token)) {
-      overlapCount += 1;
-      if (sharedTerms.length < 6) {
-        sharedTerms.push(token);
-      }
-    }
-  }
-
-  const unionSize = new Set([...lostTokens, ...foundTokens]).size || 1;
-  const jaccard = overlapCount / unionSize;
-
-  const lostColors = new Set(lostItem.aiAnalysis.primaryColors.filter((c) => c !== 'unspecified'));
-  const foundColors = new Set(foundItem.aiAnalysis.primaryColors.filter((c) => c !== 'unspecified'));
-  let colorBonus = 0;
-  for (const color of lostColors) {
-    if (foundColors.has(color)) colorBonus = 0.18;
-  }
-
-  const brandBonus =
-    lostItem.aiAnalysis.brandOrModel &&
-    foundItem.aiAnalysis.brandOrModel &&
-    lostItem.aiAnalysis.brandOrModel.toLowerCase() === foundItem.aiAnalysis.brandOrModel.toLowerCase()
-      ? 0.2
-      : 0;
-
-  const score = Math.min(1, Number((jaccard * 1.45 + colorBonus + brandBonus).toFixed(3)));
-  const reasoning =
-    sharedTerms.length > 0
-      ? `Shared descriptive and visual markers (${sharedTerms.join(', ')})${
-          brandBonus > 0 ? ` and matching brand (${lostItem.aiAnalysis.brandOrModel})` : ''
-        }.`
-      : 'Low lexical/attribute overlap between item descriptions.';
-
-  return { score, reasoning };
-}
-
-function buildFallbackQuestions(foundItem: ItemReport): VerificationQuestion[] {
-  const questions: VerificationQuestion[] = [
+function buildFallbackQuestions(matchId: string, foundItem: ItemReport): VerificationQuestion[] {
+  const now = new Date().toISOString();
+  const categoryLabel = foundItem.category.replace('_', ' ');
+  return [
     {
-      id: 'q-distinguishing',
-      prompt: `Describe any unique mark, sticker, scratch, contents, or custom accessory on this ${foundItem.category.replace(
-        '_',
-        ' '
-      )} that is not obvious at a glance.`,
-      hintTopic: 'distinguishing_mark'
+      id: `q-${crypto.randomUUID().slice(0, 6)}`,
+      matchId,
+      prompt: `Describe any unique scratch, sticker, engraving, or hidden mark on this ${categoryLabel}.`,
+      hintTopic: 'distinguishing_mark',
+      createdAt: now
     },
     {
-      id: 'q-brand-color',
-      prompt: 'Confirm the exact brand, model, or specific interior/exterior color details.',
-      hintTopic: 'brand_and_color'
+      id: `q-${crypto.randomUUID().slice(0, 6)}`,
+      matchId,
+      prompt: 'Describe any contents inside, attached accessory, case, or strap.',
+      hintTopic: 'accessory_or_contents',
+      createdAt: now
     },
     {
-      id: 'q-context',
-      prompt: 'Roughly where and when did you last have this item before it went missing?',
-      hintTopic: 'loss_context'
+      id: `q-${crypto.randomUUID().slice(0, 6)}`,
+      matchId,
+      prompt: 'Confirm the exact brand, model, or color shade if applicable.',
+      hintTopic: 'brand_and_color',
+      createdAt: now
     }
   ];
-  return questions;
 }
 
-function heuristicEvaluateClaim(input: {
+function deterministicEvaluateClaim(input: {
   lostItem: ItemReport;
   foundItem: ItemReport;
   answers: Array<{ questionId: string; answer: string }>;
@@ -251,8 +105,8 @@ function heuristicEvaluateClaim(input: {
     input.foundItem.secretDetails,
     ...input.foundItem.aiAnalysis.hiddenVerificationHints,
     ...input.foundItem.aiAnalysis.distinguishingFeatures,
-    input.foundItem.aiAnalysis.brandOrModel ?? '',
-    ...input.foundItem.aiAnalysis.primaryColors,
+    input.foundItem.brand,
+    input.foundItem.color,
     input.foundItem.description,
     input.foundItem.title
   ]
@@ -271,18 +125,14 @@ function heuristicEvaluateClaim(input: {
     'near',
     'found',
     'lost',
-    'details',
-    'mention',
-    'mentioned'
+    'none',
+    'unknown'
   ]);
 
   const secretTokens = extractTokens(input.foundItem.secretDetails).filter((t) => !stopWords.has(t));
   const truthTokens = new Set(extractTokens(truthCorpus).filter((t) => !stopWords.has(t)));
 
-  const claimantCorpus = [
-    ...input.answers.map((a) => a.answer),
-    input.additionalProof
-  ]
+  const claimantCorpus = [...input.answers.map((a) => a.answer), input.additionalProof]
     .join(' ')
     .toLowerCase();
   const claimantTokens = new Set(extractTokens(claimantCorpus).filter((t) => !stopWords.has(t)));
@@ -294,31 +144,52 @@ function heuristicEvaluateClaim(input: {
     }
   }
 
-  let secretMatchCount = 0;
+  let secretMatches = 0;
   for (const token of secretTokens) {
     if (claimantTokens.has(token)) {
-      secretMatchCount += 1;
+      secretMatches += 1;
     }
   }
 
-  const secretRatio = secretTokens.length > 0 ? secretMatchCount / secretTokens.length : 1;
+  const secretRatio = secretTokens.length > 0 ? secretMatches / secretTokens.length : 0.5;
   const generalScore = Math.min(1, matchedClues.length / 4);
   const confidence = Number(
     (secretTokens.length > 0 ? secretRatio * 0.65 + generalScore * 0.35 : generalScore).toFixed(2)
   );
-  const verified =
-    secretTokens.length > 0
-      ? secretMatchCount >= 1 && confidence >= 0.45
-      : matchedClues.length >= 2 && confidence >= 0.45;
+
+  const flaggedConcerns: string[] = [];
+  if (secretTokens.length > 0 && secretMatches === 0) {
+    flaggedConcerns.push('Answers did not match private verification clues on file.');
+  }
+  if (matchedClues.length < 2) {
+    flaggedConcerns.push('Very few specific item characteristics were corroborated.');
+  }
+  if (/password|otp|pin/i.test(claimantCorpus)) {
+    flaggedConcerns.push('Claimant mentioned sensitive credential terms unexpectedly.');
+  }
+
+  let aiRecommendation: 'likely_owner' | 'uncertain' | 'suspicious' = 'uncertain';
+  if (confidence >= 0.55 && flaggedConcerns.length === 0) {
+    aiRecommendation = 'likely_owner';
+  } else if (confidence < 0.25 || (secretTokens.length > 0 && secretMatches === 0)) {
+    aiRecommendation = 'suspicious';
+  }
 
   return {
-    verified,
+    aiRecommendation,
     confidence,
-    reasoning: verified
-      ? `Claimant provided matching ownership clues (${matchedClues.slice(0, 5).join(', ')}).`
-      : 'Claimant answers did not sufficiently match the private verification clues on file.',
+    reasoning:
+      aiRecommendation === 'likely_owner'
+        ? `Deterministic check corroborated ${matchedClues.length} item clue(s) (${matchedClues
+            .slice(0, 5)
+            .join(', ')}). Awaiting administrator approval.`
+        : `Deterministic check flagged this claim as ${aiRecommendation.replace(
+            '_',
+            ' '
+          )}. Administrator review is required.`,
     matchedClues: matchedClues.slice(0, 6),
-    evaluatedBy: 'heuristic',
+    flaggedConcerns,
+    evaluatedBy: 'deterministic',
     evaluatedAt: new Date().toISOString()
   };
 }
@@ -334,115 +205,19 @@ export function createGeminiDetectiveService(options: {
   return {
     isLiveEnabled,
 
-    async analyzeItem(input) {
-      const fallback = heuristicAnalyzeItem({
-        title: input.title,
-        description: input.description,
-        category: input.category,
-        secretDetails: input.secretDetails,
-        hasImage: Boolean(input.imageBuffer)
-      });
-
+    async analyzeItemImage(input) {
       if (!client) {
-        return fallback;
+        return buildUnavailableAnalysis(
+          'Gemini AI image analysis is unavailable (GEMINI_API_KEY is not configured on the server). Manual report details were saved.',
+          input.secretDetails
+        );
       }
 
-      try {
-        const parts: Array<
-          | { text: string }
-          | { inlineData: { data: string; mimeType: string } }
-        > = [
-          {
-            text: [
-              `You are the Intake & Vision Detective for a campus Lost & Found system.`,
-              `Analyze this ${input.kind.toUpperCase()} item report.`,
-              `Title: ${input.title}`,
-              `User Category: ${input.category}`,
-              `Description: ${input.description}`,
-              input.secretDetails
-                ? `Private finder/owner note (keep in hiddenVerificationHints only, do not leak publicly): ${input.secretDetails}`
-                : 'No extra private note provided.',
-              `Return accurate structured JSON describing the item visually and textually.`
-            ].join('\n')
-          }
-        ];
-
-        if (input.imageBuffer && input.imageMimeType) {
-          parts.push({
-            inlineData: {
-              data: input.imageBuffer.toString('base64'),
-              mimeType: input.imageMimeType
-            }
-          });
-        }
-
-        const response = await client.models.generateContent({
-          model: options.model,
-          contents: parts,
-          config: {
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                detectedCategory: { type: Type.STRING },
-                primaryColors: { type: Type.ARRAY, items: { type: Type.STRING } },
-                brandOrModel: { type: Type.STRING, nullable: true },
-                distinguishingFeatures: { type: Type.ARRAY, items: { type: Type.STRING } },
-                conditionNotes: { type: Type.STRING },
-                summary: { type: Type.STRING },
-                hiddenVerificationHints: { type: Type.ARRAY, items: { type: Type.STRING } },
-                confidence: { type: Type.NUMBER }
-              },
-              required: [
-                'detectedCategory',
-                'primaryColors',
-                'distinguishingFeatures',
-                'conditionNotes',
-                'summary',
-                'hiddenVerificationHints',
-                'confidence'
-              ]
-            }
-          }
-        });
-
-        const raw = response.text;
-        if (!raw) return fallback;
-        const parsed = JSON.parse(raw) as Partial<AIImageAnalysis>;
-
-        const detectedCategory = VALID_CATEGORIES.has(parsed.detectedCategory ?? '')
-          ? (parsed.detectedCategory as ItemCategory)
-          : input.category;
-
-        return {
-          detectedCategory,
-          primaryColors: Array.isArray(parsed.primaryColors) && parsed.primaryColors.length > 0
-            ? parsed.primaryColors.slice(0, 5)
-            : fallback.primaryColors,
-          brandOrModel: parsed.brandOrModel ?? fallback.brandOrModel,
-          distinguishingFeatures: Array.isArray(parsed.distinguishingFeatures)
-            ? parsed.distinguishingFeatures.slice(0, 6)
-            : fallback.distinguishingFeatures,
-          conditionNotes: parsed.conditionNotes || fallback.conditionNotes,
-          summary: parsed.summary || fallback.summary,
-          hiddenVerificationHints: Array.isArray(parsed.hiddenVerificationHints)
-            ? parsed.hiddenVerificationHints.slice(0, 5)
-            : fallback.hiddenVerificationHints,
-          confidence:
-            typeof parsed.confidence === 'number'
-              ? Math.max(0, Math.min(1, parsed.confidence))
-              : 0.85,
-          source: 'gemini'
-        };
-      } catch {
-        return fallback;
-      }
-    },
-
-    async scoreSemanticMatch(lostItem, foundItem) {
-      const heuristic = computeHeuristicSemanticScore(lostItem, foundItem);
-      if (!client) {
-        return { ...heuristic, source: 'heuristic' };
+      if (!input.imageBuffer || !input.imageMimeType) {
+        return buildUnavailableAnalysis(
+          'No image uploaded; Gemini image analysis was skipped. Manual attributes were saved.',
+          input.secretDetails
+        );
       }
 
       try {
@@ -451,18 +226,128 @@ export function createGeminiDetectiveService(options: {
           contents: [
             {
               text: [
-                'Compare this LOST item and FOUND item to determine if they are likely the same physical object.',
-                `LOST: ${lostItem.title} | ${lostItem.description} | Colors: ${lostItem.aiAnalysis.primaryColors.join(
-                  ', '
-                )} | Brand: ${lostItem.aiAnalysis.brandOrModel ?? 'unknown'} | Features: ${lostItem.aiAnalysis.distinguishingFeatures.join(
-                  '; '
-                )}`,
-                `FOUND: ${foundItem.title} | ${foundItem.description} | Colors: ${foundItem.aiAnalysis.primaryColors.join(
-                  ', '
-                )} | Brand: ${foundItem.aiAnalysis.brandOrModel ?? 'unknown'} | Features: ${foundItem.aiAnalysis.distinguishingFeatures.join(
-                  '; '
-                )}`,
-                'Score visual/semantic match from 0.0 to 1.0 and explain concisely without revealing private clues.'
+                'You are the Image Detective Agent for a campus Lost & Found system.',
+                `Analyze ONLY what is visibly present in this image of a ${input.kind.toUpperCase()} item.`,
+                'CRITICAL: Do NOT invent invisible details, serial numbers, or brands not clearly visible.',
+                `User-supplied title: ${input.title}`,
+                `User-supplied category: ${input.category}`,
+                'Return structured JSON with likelyObject, detectedCategory, visibleColors, brandOrModel (null unless reasonably identifiable), distinguishingFeatures, confidenceLevel (high|medium|low), confidenceScore (0..1), summary, and hiddenVerificationHints.'
+              ].join('\n')
+            },
+            {
+              inlineData: {
+                data: input.imageBuffer.toString('base64'),
+                mimeType: input.imageMimeType
+              }
+            }
+          ],
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                likelyObject: { type: Type.STRING },
+                detectedCategory: { type: Type.STRING },
+                visibleColors: { type: Type.ARRAY, items: { type: Type.STRING } },
+                brandOrModel: { type: Type.STRING, nullable: true },
+                distinguishingFeatures: { type: Type.ARRAY, items: { type: Type.STRING } },
+                confidenceLevel: { type: Type.STRING },
+                confidenceScore: { type: Type.NUMBER },
+                summary: { type: Type.STRING },
+                hiddenVerificationHints: { type: Type.ARRAY, items: { type: Type.STRING } }
+              },
+              required: [
+                'likelyObject',
+                'detectedCategory',
+                'visibleColors',
+                'distinguishingFeatures',
+                'confidenceLevel',
+                'confidenceScore',
+                'summary',
+                'hiddenVerificationHints'
+              ]
+            }
+          }
+        });
+
+        const raw = response.text;
+        if (!raw) {
+          return {
+            ...buildUnavailableAnalysis(
+              'Gemini returned an empty response. Manual report details were preserved.',
+              input.secretDetails
+            ),
+            status: 'failed',
+            errorMessage: 'Empty Gemini response'
+          };
+        }
+
+        const parsed = JSON.parse(raw) as Partial<AIImageAnalysis>;
+        const detectedCategory = VALID_CATEGORIES.has(parsed.detectedCategory ?? '')
+          ? (parsed.detectedCategory as ItemCategory)
+          : input.category;
+
+        const level =
+          parsed.confidenceLevel === 'high' ||
+          parsed.confidenceLevel === 'medium' ||
+          parsed.confidenceLevel === 'low'
+            ? parsed.confidenceLevel
+            : 'medium';
+
+        const hints = Array.isArray(parsed.hiddenVerificationHints)
+          ? parsed.hiddenVerificationHints.slice(0, 5)
+          : [];
+        if (input.secretDetails.trim()) {
+          hints.unshift(input.secretDetails.trim());
+        }
+
+        return {
+          status: 'analyzed',
+          provider: 'gemini',
+          likelyObject: parsed.likelyObject ?? input.title,
+          detectedCategory,
+          visibleColors: Array.isArray(parsed.visibleColors)
+            ? parsed.visibleColors.slice(0, 5)
+            : [],
+          brandOrModel: parsed.brandOrModel ?? null,
+          distinguishingFeatures: Array.isArray(parsed.distinguishingFeatures)
+            ? parsed.distinguishingFeatures.slice(0, 6)
+            : [],
+          confidenceLevel: level,
+          confidenceScore:
+            typeof parsed.confidenceScore === 'number'
+              ? Math.max(0, Math.min(1, Number(parsed.confidenceScore.toFixed(2))))
+              : 0.75,
+          summary: parsed.summary ?? `Gemini identified ${parsed.likelyObject ?? input.title}`,
+          hiddenVerificationHints: hints
+        };
+      } catch (err) {
+        return {
+          ...buildUnavailableAnalysis(
+            'Gemini AI image analysis failed; manual reporting was saved instead.',
+            input.secretDetails
+          ),
+          status: 'failed',
+          errorMessage: err instanceof Error ? err.message : 'Gemini API error'
+        };
+      }
+    },
+
+    async explainAttributeMatch(lostItem, foundItem, preliminaryScore) {
+      if (!client) return null;
+
+      try {
+        const response = await client.models.generateContent({
+          model: options.model,
+          contents: [
+            {
+              text: [
+                'You are the Match Detective Agent. Compare these two reports honestly using attribute-based reasoning.',
+                'Never claim exact pixel/embedding similarity or guarantee ownership.',
+                `Preliminary attribute match score: ${preliminaryScore}/100.`,
+                `LOST: ${lostItem.title} | Category: ${lostItem.category} | Color: ${lostItem.color} | Brand: ${lostItem.brand || 'unspecified'} | Desc: ${lostItem.description}`,
+                `FOUND: ${foundItem.title} | Category: ${foundItem.category} | Color: ${foundItem.color} | Brand: ${foundItem.brand || 'unspecified'} | Desc: ${foundItem.description}`,
+                'Return concise JSON with summary and differences (array of short strings).'
               ].join('\n')
             }
           ],
@@ -471,33 +356,29 @@ export function createGeminiDetectiveService(options: {
             responseSchema: {
               type: Type.OBJECT,
               properties: {
-                score: { type: Type.NUMBER },
-                reasoning: { type: Type.STRING }
+                summary: { type: Type.STRING },
+                differences: { type: Type.ARRAY, items: { type: Type.STRING } }
               },
-              required: ['score', 'reasoning']
+              required: ['summary', 'differences']
             }
           }
         });
-
-        const parsed = response.text ? (JSON.parse(response.text) as { score?: number; reasoning?: string }) : null;
-        if (!parsed || typeof parsed.score !== 'number') {
-          return { ...heuristic, source: 'heuristic' };
-        }
+        const parsed = response.text
+          ? (JSON.parse(response.text) as { summary?: string; differences?: string[] })
+          : null;
+        if (!parsed?.summary) return null;
         return {
-          score: Math.max(0, Math.min(1, Number(parsed.score.toFixed(3)))),
-          reasoning: parsed.reasoning || heuristic.reasoning,
-          source: 'gemini'
+          summary: parsed.summary,
+          differences: Array.isArray(parsed.differences) ? parsed.differences.slice(0, 4) : []
         };
       } catch {
-        return { ...heuristic, source: 'heuristic' };
+        return null;
       }
     },
 
-    async generateVerificationQuestions(lostItem, foundItem) {
-      const fallback = buildFallbackQuestions(foundItem);
-      if (!client) {
-        return fallback;
-      }
+    async generateVerificationQuestions(matchId, lostItem, foundItem) {
+      const fallback = buildFallbackQuestions(matchId, foundItem);
+      if (!client) return fallback;
 
       try {
         const response = await client.models.generateContent({
@@ -505,11 +386,12 @@ export function createGeminiDetectiveService(options: {
           contents: [
             {
               text: [
-                'Generate 3 concise ownership verification questions to ask the claimant of a lost item.',
-                'CRITICAL: NEVER reveal the secret details or answers inside the questions.',
-                `Lost Item Claim: ${lostItem.title} - ${lostItem.description}`,
-                `Found Item Public Info: ${foundItem.title} - ${foundItem.description}`,
-                `Private Found Item Clues (DO NOT LEAK): ${foundItem.secretDetails} | ${foundItem.aiAnalysis.hiddenVerificationHints.join(
+                'You are the Ownership Verification Agent.',
+                'Generate 3 private ownership verification questions for a student claiming a found item.',
+                'RULES: Never ask for passwords, OTPs, PINs, or sensitive PII. Never leak the hidden answers inside the questions.',
+                `Lost Claim: ${lostItem.title} — ${lostItem.description}`,
+                `Found Item: ${foundItem.title} — ${foundItem.description}`,
+                `Private Found Hints (DO NOT LEAK): ${foundItem.secretDetails} | ${foundItem.aiAnalysis.hiddenVerificationHints.join(
                   '; '
                 )}`
               ].join('\n')
@@ -522,35 +404,39 @@ export function createGeminiDetectiveService(options: {
               items: {
                 type: Type.OBJECT,
                 properties: {
-                  id: { type: Type.STRING },
                   prompt: { type: Type.STRING },
                   hintTopic: { type: Type.STRING }
                 },
-                required: ['id', 'prompt', 'hintTopic']
+                required: ['prompt', 'hintTopic']
               }
             }
           }
         });
 
-        const parsed = response.text ? (JSON.parse(response.text) as VerificationQuestion[]) : null;
-        if (!Array.isArray(parsed) || parsed.length === 0) {
-          return fallback;
-        }
-        return parsed.slice(0, 3).map((q, idx) => ({
-          id: q.id || `q-${idx + 1}`,
-          prompt: q.prompt,
-          hintTopic: q.hintTopic || 'ownership_detail'
-        }));
+        const parsed = response.text
+          ? (JSON.parse(response.text) as Array<{ prompt?: string; hintTopic?: string }>)
+          : null;
+        if (!Array.isArray(parsed) || parsed.length === 0) return fallback;
+
+        const now = new Date().toISOString();
+        return parsed
+          .filter((q) => Boolean(q.prompt) && !/password|otp|pin/i.test(q.prompt ?? ''))
+          .slice(0, 3)
+          .map((q) => ({
+            id: `q-${crypto.randomUUID().slice(0, 6)}`,
+            matchId,
+            prompt: q.prompt!,
+            hintTopic: q.hintTopic || 'distinguishing_feature',
+            createdAt: now
+          }));
       } catch {
         return fallback;
       }
     },
 
     async evaluateClaim(input) {
-      const fallback = heuristicEvaluateClaim(input);
-      if (!client) {
-        return fallback;
-      }
+      const fallback = deterministicEvaluateClaim(input);
+      if (!client) return fallback;
 
       try {
         const qaPairs = input.questions
@@ -565,16 +451,16 @@ export function createGeminiDetectiveService(options: {
           contents: [
             {
               text: [
-                'You are the Ownership Verification Detective.',
-                'Evaluate whether the claimant genuinely owns the found item based on the private ground truth.',
-                `FOUND ITEM TITLE: ${input.foundItem.title}`,
-                `FOUND ITEM DESCRIPTION: ${input.foundItem.description}`,
-                `PRIVATE VERIFICATION GROUND TRUTH: ${input.foundItem.secretDetails} | ${input.foundItem.aiAnalysis.hiddenVerificationHints.join(
+                'You are the Ownership Verification Agent assisting a campus administrator.',
+                'Evaluate whether the claimant answers align with the private verification evidence.',
+                'Remember: AI does NOT finalize approval; human administrator approval is required.',
+                `FOUND ITEM: ${input.foundItem.title} | ${input.foundItem.description}`,
+                `PRIVATE EVIDENCE: ${input.foundItem.secretDetails} | ${input.foundItem.aiAnalysis.hiddenVerificationHints.join(
                   '; '
                 )}`,
                 `CLAIMANT ANSWERS:\n${qaPairs}`,
                 `ADDITIONAL PROOF: ${input.additionalProof || 'None'}`,
-                'Return verified=true only if specific details align convincingly.'
+                'Return aiRecommendation ("likely_owner" | "uncertain" | "suspicious"), confidence (0..1), reasoning, matchedClues, and flaggedConcerns.'
               ].join('\n')
             }
           ],
@@ -583,12 +469,19 @@ export function createGeminiDetectiveService(options: {
             responseSchema: {
               type: Type.OBJECT,
               properties: {
-                verified: { type: Type.BOOLEAN },
+                aiRecommendation: { type: Type.STRING },
                 confidence: { type: Type.NUMBER },
                 reasoning: { type: Type.STRING },
-                matchedClues: { type: Type.ARRAY, items: { type: Type.STRING } }
+                matchedClues: { type: Type.ARRAY, items: { type: Type.STRING } },
+                flaggedConcerns: { type: Type.ARRAY, items: { type: Type.STRING } }
               },
-              required: ['verified', 'confidence', 'reasoning', 'matchedClues']
+              required: [
+                'aiRecommendation',
+                'confidence',
+                'reasoning',
+                'matchedClues',
+                'flaggedConcerns'
+              ]
             }
           }
         });
@@ -596,18 +489,26 @@ export function createGeminiDetectiveService(options: {
         const parsed = response.text
           ? (JSON.parse(response.text) as Partial<VerificationEvaluation>)
           : null;
-        if (!parsed || typeof parsed.verified !== 'boolean') {
-          return fallback;
-        }
+        if (!parsed || !parsed.reasoning) return fallback;
+
+        const rec =
+          parsed.aiRecommendation === 'likely_owner' ||
+          parsed.aiRecommendation === 'uncertain' ||
+          parsed.aiRecommendation === 'suspicious'
+            ? parsed.aiRecommendation
+            : 'uncertain';
 
         return {
-          verified: parsed.verified,
+          aiRecommendation: rec,
           confidence:
             typeof parsed.confidence === 'number'
               ? Math.max(0, Math.min(1, Number(parsed.confidence.toFixed(2))))
               : fallback.confidence,
-          reasoning: parsed.reasoning || fallback.reasoning,
+          reasoning: parsed.reasoning,
           matchedClues: Array.isArray(parsed.matchedClues) ? parsed.matchedClues.slice(0, 6) : [],
+          flaggedConcerns: Array.isArray(parsed.flaggedConcerns)
+            ? parsed.flaggedConcerns.slice(0, 4)
+            : [],
           evaluatedBy: 'gemini',
           evaluatedAt: new Date().toISOString()
         };

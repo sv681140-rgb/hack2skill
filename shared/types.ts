@@ -1,28 +1,69 @@
 export type ReportKind = 'lost' | 'found';
 
+export type UserRole = 'student' | 'admin';
+
 export type ItemCategory =
-  | 'electronics'
-  | 'wallet_id'
+  | 'id_cards'
+  | 'mobile_phones'
+  | 'laptops'
+  | 'wallets'
+  | 'books'
+  | 'watches'
+  | 'bags'
   | 'keys'
-  | 'bag_backpack'
   | 'accessories'
-  | 'books_notes'
-  | 'water_bottle'
   | 'other';
+
+export type ContactPreference = 'in_app' | 'email' | 'phone';
 
 export type ReportStatus =
   | 'open'
   | 'matched'
-  | 'verification_pending'
-  | 'verified'
+  | 'claim_submitted'
+  | 'approved'
   | 'recovered';
 
 export type MatchStatus =
   | 'candidate'
   | 'verification_pending'
-  | 'verified'
+  | 'claim_submitted'
+  | 'approved'
   | 'rejected'
   | 'recovered';
+
+export type MatchBand = 'strong_potential_match' | 'possible_match' | 'low_confidence_match';
+
+export type AIAnalysisStatus = 'analyzed' | 'unavailable' | 'failed';
+
+export type NotificationType =
+  | 'potential_match'
+  | 'verification_required'
+  | 'verification_submitted'
+  | 'claim_approved'
+  | 'claim_rejected'
+  | 'item_recovered';
+
+export interface UserProfile {
+  id: string;
+  fullName: string;
+  collegeEmail: string;
+  studentId: string;
+  mobileNumber: string;
+  role: UserRole;
+  passwordHash: string;
+  passwordSalt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PublicUser = Omit<UserProfile, 'passwordHash' | 'passwordSalt'>;
+
+export interface OtpCapabilities {
+  emailOtpConfigured: boolean;
+  smsOtpConfigured: boolean;
+  emailSetupHint: string;
+  smsSetupHint: string;
+}
 
 export interface CampusZone {
   id: string;
@@ -33,58 +74,95 @@ export interface CampusZone {
 }
 
 export interface AIImageAnalysis {
-  detectedCategory: ItemCategory;
-  primaryColors: string[];
+  status: AIAnalysisStatus;
+  provider: 'gemini' | 'none';
+  likelyObject: string | null;
+  detectedCategory: ItemCategory | null;
+  visibleColors: string[];
   brandOrModel: string | null;
   distinguishingFeatures: string[];
-  conditionNotes: string;
+  confidenceLevel: 'high' | 'medium' | 'low' | 'none';
+  confidenceScore: number;
   summary: string;
-  /** Internal clues extracted from found items to quiz claimants; never sent publicly */
+  /** Internal clues extracted for ownership verification; never exposed publicly */
   hiddenVerificationHints: string[];
-  confidence: number;
-  source: 'gemini' | 'heuristic';
+  errorMessage?: string;
+}
+
+export interface ItemImageRecord {
+  id: string;
+  itemId: string;
+  storageKey: string;
+  url: string;
+  mimeType: string;
+  backend: 'gcs' | 'local';
+  createdAt: string;
 }
 
 export interface ItemReport {
   id: string;
+  ownerUserId: string;
   kind: ReportKind;
   title: string;
   description: string;
   category: ItemCategory;
+  color: string;
+  brand: string;
   locationZone: string;
   locationDetail: string;
   occurredAt: string;
+  contactPreference: ContactPreference;
   reporterName: string;
   reporterContact: string;
-  /** Optional owner-only secret note or finder-observed private mark */
   secretDetails: string;
   imageUrl: string | null;
   imageMimeType: string | null;
   aiAnalysis: AIImageAnalysis;
   status: ReportStatus;
+  isDemo: boolean;
   createdAt: string;
   updatedAt: string;
 }
 
-export type PublicItemReport = Omit<ItemReport, 'secretDetails' | 'reporterContact' | 'aiAnalysis'> & {
+export type PublicItemReport = Omit<
+  ItemReport,
+  'secretDetails' | 'reporterContact' | 'aiAnalysis'
+> & {
   aiAnalysis: Omit<AIImageAnalysis, 'hiddenVerificationHints'>;
   hasSecretDetails: boolean;
 };
 
 export interface ScoreBreakdown {
-  visualSemantic: number;
-  location: number;
-  temporal: number;
+  visualAttributes: number;
+  description: number;
   category: number;
+  colorAndBrand: number;
+  locationProximity: number;
+  dateTimeProximity: number;
+}
+
+export interface MatchExplanation {
+  summary: string;
+  matchingMethod: 'attribute_based';
+  band: MatchBand;
+  similarCharacteristics: string[];
+  differences: string[];
+  missingInformation: string[];
+  confidenceLimitations: string;
 }
 
 export interface VerificationQuestion {
   id: string;
+  matchId: string;
   prompt: string;
   hintTopic: string;
+  createdAt: string;
 }
 
-export interface VerificationSubmission {
+export interface VerificationAnswerSubmission {
+  id: string;
+  matchId: string;
+  claimantUserId: string;
   claimantName: string;
   claimantContact: string;
   answers: Array<{ questionId: string; answer: string }>;
@@ -93,19 +171,25 @@ export interface VerificationSubmission {
 }
 
 export interface VerificationEvaluation {
-  verified: boolean;
+  aiRecommendation: 'likely_owner' | 'uncertain' | 'suspicious';
   confidence: number;
   reasoning: string;
   matchedClues: string[];
-  evaluatedBy: 'gemini' | 'heuristic';
+  flaggedConcerns: string[];
+  evaluatedBy: 'gemini' | 'deterministic';
   evaluatedAt: string;
 }
 
-export interface AgentTraceStep {
-  step: string;
-  agentRole: string;
-  summary: string;
-  timestamp: string;
+export interface RecoveryRecord {
+  id: string;
+  matchId: string;
+  handoffCode: string;
+  handoffDesk: string;
+  approvedByAdminId: string;
+  approvedByAdminName: string;
+  approvedAt: string;
+  recoveredAt: string | null;
+  adminNotes: string;
 }
 
 export interface MatchCandidate {
@@ -113,15 +197,15 @@ export interface MatchCandidate {
   lostItemId: string;
   foundItemId: string;
   score: number;
+  band: MatchBand;
   scoreBreakdown: ScoreBreakdown;
-  reasoning: string;
+  explanation: MatchExplanation;
   status: MatchStatus;
   questions: VerificationQuestion[];
-  submission: VerificationSubmission | null;
+  submission: VerificationAnswerSubmission | null;
   evaluation: VerificationEvaluation | null;
-  handoffCode: string | null;
-  handoffDesk: string | null;
-  agentTrace: AgentTraceStep[];
+  recovery: RecoveryRecord | null;
+  isDemo: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -129,19 +213,47 @@ export interface MatchCandidate {
 export interface EnrichedMatchCandidate extends MatchCandidate {
   lostItem: PublicItemReport;
   foundItem: PublicItemReport;
-  /** Only populated once ownership is verified */
+  /** Unlocked only after administrator approves claim */
   unlockedFinderContact: string | null;
 }
 
 export interface DetectiveNotification {
   id: string;
-  recipientRole: 'owner' | 'finder' | 'coordinator';
-  recipientName: string;
+  dedupeKey: string;
+  recipientUserId: string;
+  recipientRole: UserRole;
+  type: NotificationType;
   matchId: string | null;
   itemId: string | null;
   title: string;
   message: string;
-  severity: 'info' | 'action_required' | 'success' | 'warning';
   read: boolean;
   createdAt: string;
+}
+
+export interface AgentLogRecord {
+  id: string;
+  workflowId: string;
+  agentName:
+    | 'MasterOrchestrator'
+    | 'ImageDetectiveAgent'
+    | 'MatchDetectiveAgent'
+    | 'OwnershipVerificationAgent'
+    | 'NotificationAgent'
+    | 'RecoveryCoordinatorAgent';
+  action: string;
+  status: 'success' | 'warning' | 'failed';
+  detail: string;
+  relatedItemId: string | null;
+  relatedMatchId: string | null;
+  createdAt: string;
+}
+
+export interface DashboardSummary {
+  totalLostItems: number;
+  totalFoundItems: number;
+  potentialMatches: number;
+  recoveredItems: number;
+  pendingAdminApprovals: number;
+  demoCount: number;
 }

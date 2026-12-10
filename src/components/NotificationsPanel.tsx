@@ -16,9 +16,10 @@ export function NotificationsPanel({
     <section aria-labelledby="notifications-heading">
       <div className="section-header">
         <div>
-          <h2 id="notifications-heading">Detective Notifications</h2>
+          <h2 id="notifications-heading">In-App Notifications</h2>
           <p className="muted">
-            Real-time alerts for match discoveries, ownership challenges, and handoff authorizations.
+            Deduplicated alerts for potential matches, verification requests, approvals, and item
+            recoveries.
           </p>
         </div>
       </div>
@@ -26,7 +27,7 @@ export function NotificationsPanel({
       {notifications.length === 0 ? (
         <div className="card">
           <p className="muted" style={{ margin: 0 }}>
-            No notifications yet.
+            No notifications for your account yet.
           </p>
         </div>
       ) : (
@@ -35,22 +36,18 @@ export function NotificationsPanel({
             <article
               key={notif.id}
               className="card"
-              style={{
-                borderColor: notif.read ? 'var(--border)' : 'var(--primary)'
-              }}
+              style={{ borderColor: notif.read ? 'var(--border)' : 'var(--primary)' }}
             >
               <div className="tag-row">
-                <span className={`badge badge-${notif.severity}`}>
-                  <Bell size={12} aria-hidden="true" /> {notif.severity.replace('_', ' ')}
+                <span className={`badge badge-${notif.type}`}>
+                  <Bell size={12} aria-hidden="true" /> {notif.type.replace(/_/g, ' ')}
                 </span>
-                <span className="badge badge-open">{notif.recipientRole}</span>
                 {!notif.read && <span className="badge badge-found">Unread</span>}
               </div>
 
               <h3 className="card-title">{notif.title}</h3>
               <p style={{ margin: 0 }}>{notif.message}</p>
               <p className="muted" style={{ margin: 0 }}>
-                For <strong>{notif.recipientName}</strong> •{' '}
                 {new Date(notif.createdAt).toLocaleString()}
               </p>
 

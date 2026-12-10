@@ -46,14 +46,16 @@ export const CAMPUS_ZONES: CampusZone[] = [
 ];
 
 export const ITEM_CATEGORIES: Array<{ value: ItemCategory; label: string }> = [
-  { value: 'electronics', label: 'Electronics & Chargers' },
-  { value: 'wallet_id', label: 'Wallets, Cards & IDs' },
-  { value: 'keys', label: 'Keys & Keychains' },
-  { value: 'bag_backpack', label: 'Bags & Backpacks' },
-  { value: 'accessories', label: 'Watches, Glasses & Accessories' },
-  { value: 'books_notes', label: 'Notebooks & Books' },
-  { value: 'water_bottle', label: 'Water Bottles & Flasks' },
-  { value: 'other', label: 'Other Belongings' }
+  { value: 'id_cards', label: 'ID Cards' },
+  { value: 'mobile_phones', label: 'Mobile Phones' },
+  { value: 'laptops', label: 'Laptops' },
+  { value: 'wallets', label: 'Wallets' },
+  { value: 'books', label: 'Books' },
+  { value: 'watches', label: 'Watches' },
+  { value: 'bags', label: 'Bags' },
+  { value: 'keys', label: 'Keys' },
+  { value: 'accessories', label: 'Accessories' },
+  { value: 'other', label: 'Other' }
 ];
 
 export function findZoneById(zoneId: string): CampusZone {
@@ -83,3 +85,4 @@ export function computeLocationProximity(zoneAId: string, zoneBId: string): numb
   const maxCampusSpan = 100;
   return Math.max(0.1, Number((1 - Math.min(distance, maxCampusSpan) / maxCampusSpan).toFixed(3)));
 }
+

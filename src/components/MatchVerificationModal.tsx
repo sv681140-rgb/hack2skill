@@ -10,13 +10,17 @@ interface MatchVerificationModalProps {
   onUpdated: (updated: EnrichedMatchCandidate) => void;
 }
 
+const BAND_LABEL: Record<EnrichedMatchCandidate['band'], string> = {
+  strong_potential_match: 'Strong Potential Match (85–100)',
+  possible_match: 'Possible Match (65–84)',
+  low_confidence_match: 'Low-Confidence Match (<65)'
+};
+
 export function MatchVerificationModal({
   match,
   onClose,
   onUpdated
 }: MatchVerificationModalProps) {
-  const [claimantName, setClaimantName] = useState(match.lostItem.reporterName);
-  const [claimantContact, setClaimantContact] = useState('');
   const [answers, setAnswers] = useState<Record<string, string>>(() =>
     Object.fromEntries(match.questions.map((q) => [q.id, '']))
   );
@@ -27,9 +31,7 @@ export function MatchVerificationModal({
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        onClose();
-      }
+      if (event.key === 'Escape') onClose();
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
@@ -41,8 +43,6 @@ export function MatchVerificationModal({
     setSubmitting(true);
     try {
       const updated = await submitClaim(match.id, {
-        claimantName,
-        claimantContact,
         answers: match.questions.map((q) => ({
           questionId: q.id,
           answer: answers[q.id] ?? ''
@@ -51,7 +51,7 @@ export function MatchVerificationModal({
       });
       onUpdated(updated);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Verification request failed.');
+      setError(err instanceof Error ? err.message : 'Unable to submit verification answers.');
     } finally {
       setSubmitting(false);
     }
@@ -73,7 +73,7 @@ export function MatchVerificationModal({
 
   const lostZone = findZoneById(match.lostItem.locationZone);
   const foundZone = findZoneById(match.foundItem.locationZone);
-  const canVerify =
+  const canSubmitClaim =
     match.status === 'candidate' ||
     match.status === 'verification_pending' ||
     match.status === 'rejected';
@@ -94,18 +94,21 @@ export function MatchVerificationModal({
       >
         <div className="modal-header">
           <div>
-            <span className={`badge badge-${match.status}`}>
-              {match.status.replace('_', ' ')} • {match.score}% Match
-            </span>
-            <h2 id="match-modal-title" style={{ margin: '0.4rem 0 0' }}>
-              Detective Case Inspection
+            <div className="tag-row">
+              <span className={`badge badge-${match.status}`}>
+                {match.status.replace('_', ' ')} • {match.score}/100
+              </span>
+              {match.isDemo && <span className="badge badge-demo">Demo Sample</span>}
+            </div>
+            <h2 id="match-modal-title" style={{ margin: '0.45rem 0 0' }}>
+              {BAND_LABEL[match.band]}
             </h2>
           </div>
           <button
             type="button"
             className="btn btn-secondary"
             onClick={onClose}
-            aria-label="Close case inspection dialog"
+            aria-label="Close match inspection modal"
           >
             <X size={16} aria-hidden="true" /> Close
           </button>
@@ -119,7 +122,7 @@ export function MatchVerificationModal({
 
         <div className="form-grid" style={{ marginBottom: '1rem' }}>
           <article className="card">
-            <span className="badge badge-lost">Lost Report</span>
+            <span className="badge badge-lost">Lost Item</span>
             <h3 className="card-title">{match.lostItem.title}</h3>
             {match.lostItem.imageUrl && (
               <img
@@ -132,6 +135,10 @@ export function MatchVerificationModal({
               {match.lostItem.description}
             </p>
             <p className="muted" style={{ margin: 0 }}>
+              <strong>Color / Brand:</strong> {match.lostItem.color} •{' '}
+              {match.lostItem.brand || 'Unspecified'}
+            </p>
+            <p className="muted" style={{ margin: 0 }}>
               <strong>Where:</strong> {lostZone.name} — {match.lostItem.locationDetail}
             </p>
             <p className="muted" style={{ margin: 0 }}>
@@ -140,7 +147,7 @@ export function MatchVerificationModal({
           </article>
 
           <article className="card">
-            <span className="badge badge-found">Found Report</span>
+            <span className="badge badge-found">Found Item</span>
             <h3 className="card-title">{match.foundItem.title}</h3>
             {match.foundItem.imageUrl && (
               <img
@@ -153,6 +160,10 @@ export function MatchVerificationModal({
               {match.foundItem.description}
             </p>
             <p className="muted" style={{ margin: 0 }}>
+              <strong>Color / Brand:</strong> {match.foundItem.color} •{' '}
+              {match.foundItem.brand || 'Unspecified'}
+            </p>
+            <p className="muted" style={{ margin: 0 }}>
               <strong>Where:</strong> {foundZone.name} — {match.foundItem.locationDetail}
             </p>
             <p className="muted" style={{ margin: 0 }}>
@@ -162,42 +173,76 @@ export function MatchVerificationModal({
         </div>
 
         <div className="alert alert-info">
-          <strong>Detective Reasoning:</strong> {match.reasoning}
+          <p style={{ margin: '0 0 0.4rem' }}>
+            <strong>Attribute-Based Match Explanation:</strong> {match.explanation.summary}
+          </p>
+          {match.explanation.similarCharacteristics.length > 0 && (
+            <p style={{ margin: '0.2rem 0' }}>
+              <strong>Similarities:</strong> {match.explanation.similarCharacteristics.join(' • ')}
+            </p>
+          )}
+          {match.explanation.differences.length > 0 && (
+            <p style={{ margin: '0.2rem 0' }}>
+              <strong>Differences:</strong> {match.explanation.differences.join(' • ')}
+            </p>
+          )}
+          {match.explanation.missingInformation.length > 0 && (
+            <p style={{ margin: '0.2rem 0' }}>
+              <strong>Missing Information:</strong> {match.explanation.missingInformation.join(' • ')}
+            </p>
+          )}
+          <p style={{ margin: '0.35rem 0 0', fontSize: '0.84rem' }}>
+            <strong>Limitation:</strong> {match.explanation.confidenceLimitations}
+          </p>
         </div>
 
-        <section aria-label="Agentic workflow trace" style={{ marginBottom: '1.25rem' }}>
-          <h3 style={{ fontSize: '1rem', marginBottom: '0.4rem' }}>Agentic Workflow Trace</h3>
-          <ol className="trace-list">
-            {match.agentTrace.map((entry, idx) => (
-              <li key={`${entry.step}-${idx}`} className="trace-item">
-                <strong>{entry.step}</strong> ({entry.agentRole}): {entry.summary}
-              </li>
-            ))}
-          </ol>
-        </section>
+        <div className="score-bars" style={{ marginBottom: '1.15rem' }}>
+          {[
+            ['Visual Attributes (30%)', match.scoreBreakdown.visualAttributes],
+            ['Description (25%)', match.scoreBreakdown.description],
+            ['Category (15%)', match.scoreBreakdown.category],
+            ['Color & Brand (10%)', match.scoreBreakdown.colorAndBrand],
+            ['Location Proximity (10%)', match.scoreBreakdown.locationProximity],
+            ['Date/Time Proximity (10%)', match.scoreBreakdown.dateTimeProximity]
+          ].map(([label, val]) => (
+            <div key={String(label)}>
+              <div className="score-bar-label">
+                <span>{label}</span>
+                <span>{val}%</span>
+              </div>
+              <div className="progress-track">
+                <div className="progress-fill" style={{ width: `${val}%` }} />
+              </div>
+            </div>
+          ))}
+        </div>
 
-        {match.evaluation && (
-          <div
-            className={`alert ${match.evaluation.verified ? 'alert-success' : 'alert-error'}`}
-            role="status"
-          >
-            <strong>
-              Verification Verdict ({Math.round(match.evaluation.confidence * 100)}% confidence):
-            </strong>{' '}
-            {match.evaluation.reasoning}
+        {match.status === 'claim_submitted' && match.evaluation && (
+          <div className="alert alert-warning" role="status">
+            <strong>Awaiting Administrator Review:</strong> Your verification answers were evaluated (
+            {match.evaluation.aiRecommendation.replace('_', ' ')},{' '}
+            {Math.round(match.evaluation.confidence * 100)}% AI confidence). An administrator must
+            approve ownership before handover.
           </div>
         )}
 
-        {match.status === 'verified' && match.handoffCode && (
-          <section className="card" style={{ borderColor: '#6ee7b7', background: '#ecfdf5' }}>
+        {match.status === 'rejected' && (
+          <div className="alert alert-error" role="status">
+            <strong>Claim Not Approved:</strong> Previous verification was rejected. You may submit
+            updated details below if you have stronger proof.
+          </div>
+        )}
+
+        {match.status === 'approved' && match.recovery && (
+          <section className="card" style={{ background: '#ecfdf5', borderColor: '#6ee7b7' }}>
             <h3 className="card-title">
-              <KeyRound size={18} aria-hidden="true" /> Recovery Handoff Unlocked
+              <KeyRound size={18} aria-hidden="true" /> Administrator Approved — Ready for Pickup
             </h3>
             <p style={{ margin: 0 }}>
-              <strong>Handoff Code:</strong> <code>{match.handoffCode}</code>
+              <strong>Handoff Code:</strong> <code>{match.recovery.handoffCode}</code>
             </p>
             <p style={{ margin: 0 }}>
-              <strong>Pickup Desk:</strong> {match.handoffDesk}
+              <strong>Pickup Desk:</strong> {match.recovery.handoffDesk}
             </p>
             {match.unlockedFinderContact && (
               <p style={{ margin: 0 }}>
@@ -207,60 +252,42 @@ export function MatchVerificationModal({
             <form onSubmit={handleRecoverySubmit} style={{ marginTop: '0.5rem' }}>
               <div className="field">
                 <label htmlFor="handoff-code-confirm">
-                  Enter Handoff Code to Confirm Physical Recovery
+                  Confirm Handoff Code After Physical Recovery
                 </label>
                 <input
                   id="handoff-code-confirm"
                   type="text"
                   required
-                  placeholder={match.handoffCode}
+                  placeholder={match.recovery.handoffCode}
                   value={handoffCodeInput}
                   onChange={(e) => setHandoffCodeInput(e.target.value)}
                 />
               </div>
               <button type="submit" className="btn btn-primary" disabled={submitting}>
                 <CheckCircle2 size={16} aria-hidden="true" />
-                {submitting ? 'Confirming...' : 'Confirm Item Recovered'}
+                {submitting ? 'Confirming...' : 'Mark Item Recovered'}
               </button>
             </form>
           </section>
         )}
 
-        {match.status === 'recovered' && (
+        {match.status === 'recovered' && match.recovery && (
           <div className="alert alert-success" role="status">
-            <strong>Case Closed:</strong> Belonging verified and physically recovered via handoff code{' '}
-            <code>{match.handoffCode}</code>.
+            <strong>Item Recovered:</strong> Case closed on{' '}
+            {new Date(match.recovery.recoveredAt ?? match.updatedAt).toLocaleString()} via handoff
+            code <code>{match.recovery.handoffCode}</code>.
           </div>
         )}
 
-        {canVerify && (
+        {canSubmitClaim && (
           <form onSubmit={handleVerifySubmit}>
-            <h3 style={{ fontSize: '1.05rem', marginBottom: '0.6rem' }}>
-              <ShieldCheck size={18} aria-hidden="true" /> Ownership Verification Challenge
+            <h3 style={{ fontSize: '1.05rem', marginBottom: '0.5rem' }}>
+              <ShieldCheck size={18} aria-hidden="true" /> Private Ownership Verification
             </h3>
-            <div className="form-grid">
-              <div className="field">
-                <label htmlFor="claimant-name">Claimant Name *</label>
-                <input
-                  id="claimant-name"
-                  type="text"
-                  required
-                  value={claimantName}
-                  onChange={(e) => setClaimantName(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="claimant-contact">Claimant Contact *</label>
-                <input
-                  id="claimant-contact"
-                  type="text"
-                  required
-                  placeholder="email or phone"
-                  value={claimantContact}
-                  onChange={(e) => setClaimantContact(e.target.value)}
-                />
-              </div>
-            </div>
+            <p className="muted" style={{ marginTop: 0 }}>
+              Answer privately. Your responses are reviewed by the Verification Agent and an
+              administrator (never share passwords or OTPs).
+            </p>
 
             {match.questions.map((question) => (
               <div className="field" key={question.id}>
@@ -282,7 +309,7 @@ export function MatchVerificationModal({
               <textarea
                 id="additional-proof"
                 rows={2}
-                placeholder="Any extra private marks, serial digits, or contents inside..."
+                placeholder="Any unique marks, contents, or purchase receipt reference..."
                 value={additionalProof}
                 onChange={(e) => setAdditionalProof(e.target.value)}
               />
@@ -290,7 +317,7 @@ export function MatchVerificationModal({
 
             <button type="submit" className="btn btn-primary" disabled={submitting}>
               <ShieldCheck size={16} aria-hidden="true" />
-              {submitting ? 'Evaluating Claim...' : 'Submit Verification Answers'}
+              {submitting ? 'Submitting Claim...' : 'Submit Claim for Admin Review'}
             </button>
           </form>
         )}
