@@ -1,0 +1,25 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+coverage/
+.vite/
+
+# Environment & secrets (NEVER commit secrets)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+service-account*.json
+credentials*.json
+
+# Local runtime uploads & dev data
+data/
+uploads/
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
